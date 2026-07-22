@@ -7,6 +7,9 @@ int run_autotiling(int argc, char **argv);
 #if FEATURE_SWAP
 int run_swap(int argc, char **argv);
 #endif
+#if FEATURE_RESIZE
+int run_resize(int argc, char **argv);
+#endif
 
 static void usage(void) {
     puts("i3-qol - i3/sway  quality of life feats\n"
@@ -17,6 +20,9 @@ static void usage(void) {
 #endif
 #if FEATURE_SWAP
          "  swap           swap places within the nearest window.\n"
+#endif
+#if FEATURE_RESIZE
+         "  resize         resize floating window from center.\n"
 #endif
          "  -h, --help     promise it's simple enough.");
 }
@@ -35,6 +41,9 @@ int main(int argc, char *argv[])
 #endif
 #if FEATURE_SWAP
     if (!strcmp(cmd,"swap")) return run_swap(argc, argv);
+#endif
+#if FEATURE_RESIZE
+    if (!strcmp(cmd,"resize")) return run_resize(argc, argv);
 #endif
 
     fprintf(stderr,"Unknown command: %s\n",cmd);

@@ -116,6 +116,8 @@ int get_focused(const char *tree, Con *c)
     const char *fend   = obj_end(f);
     const char *rect_p = strstr(f,"\"rect\":");
     if (rect_p && rect_p < fend) {
+        c->x      = jint(rect_p,"x");
+        c->y      = jint(rect_p,"y");
         c->width  = jint(rect_p,"width");
         c->height = jint(rect_p,"height");
     }

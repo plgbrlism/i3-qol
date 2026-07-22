@@ -3,6 +3,7 @@
 
 typedef struct {
     long id;
+    long x, y;
     long width, height;
     int  fullscreen;
     int  depth;
