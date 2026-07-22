@@ -20,7 +20,7 @@ static int read_all(int fd, void *buf, size_t n)
     return 0;
 }
 
-int resolve_socket_path(char *buf, size_t buflen)
+static int resolve_socket_path(char *buf, size_t buflen)
 {
     const char *env = getenv("I3SOCK");
     if (env && *env) {
@@ -37,7 +37,7 @@ int resolve_socket_path(char *buf, size_t buflen)
     return buf[0] ? 0 : -1;
 }
 
-int connect_i3(const char *socket_path)
+static int connect_i3(const char *socket_path)
 {
     int fd = socket(AF_UNIX, SOCK_STREAM, 0);
     if (fd < 0) return -1;
@@ -48,24 +48,56 @@ int connect_i3(const char *socket_path)
     return fd;
 }
 
-int i3_send(int fd, uint32_t type, const char *payload)
+static char *run_cmd(const char *cmd)
 {
-    uint32_t len = payload ? (uint32_t)strlen(payload) : 0;
-    i3_hdr hdr; memcpy(hdr.magic,I3_MAGIC,I3_MAGIC_LEN); hdr.length=len; hdr.type=type;
-    if (write_all(fd,&hdr,sizeof(hdr))<0) return -1;
-    if (len && write_all(fd,payload,len)<0) return -1;
-    return 0;
+    char pcmd[1100];
+    snprintf(pcmd, sizeof(pcmd), "%s 2>/dev/null", cmd);
+    FILE *fp = popen(pcmd, "r");
+    if (!fp) return NULL;
+    size_t cap = 4096, len = 0;
+    char *buf = malloc(cap);
+    if (!buf) { pclose(fp); return NULL; }
+    while (fgets(buf+len, (int)(cap-len), fp)) {
+        len += strlen(buf+len);
+        if (len == cap-1) { cap *= 2; buf = realloc(buf, cap); }
+    }
+    pclose(fp);
+    if (!len) { free(buf); return NULL; }
+    if (buf[len-1]=='\n') buf[--len]='\0';
+    return buf;
 }
 
-char *i3_recv(int fd, uint32_t *type_out)
+char *i3_msg_tree(void)
 {
-    i3_hdr hdr;
-    if (read_all(fd,&hdr,sizeof(hdr))<0) return NULL;
-    if (memcmp(hdr.magic,I3_MAGIC,I3_MAGIC_LEN)!=0) return NULL;
-    if (type_out) *type_out = hdr.type;
-    char *buf = malloc(hdr.length+1);
-    if (!buf) return NULL;
-    if (hdr.length && read_all(fd,buf,hdr.length)<0) { free(buf); return NULL; }
-    buf[hdr.length]='\0';
-    return buf;
+    return run_cmd("i3-msg -t get_tree");
+}
+
+char *i3_msg_cmd(const char *cmd)
+{
+    char buf[1024];
+    snprintf(buf, sizeof(buf), "i3-msg '%s'", cmd);
+    return run_cmd(buf);
+}
+
+/* ponytail: raw socket only for event subscribe — i3-msg has no subscribe mode */
+int i3_subscribe(const char *events)
+{
+    char sock[256] = {0};
+    if (resolve_socket_path(sock, sizeof(sock)) < 0) return -1;
+    int fd = connect_i3(sock);
+    if (fd < 0) return -1;
+
+    uint32_t type = I3_MSG_SUBSCRIBE;
+    uint32_t len = (uint32_t)strlen(events);
+    typedef struct __attribute__((packed)) { char m[6]; uint32_t l; uint32_t t; } Hdr;
+    Hdr hdr = {{'i','3','-','i','p','c'}, len, type};
+    if (write_all(fd, &hdr, sizeof(hdr)) < 0 || write_all(fd, events, len) < 0) {
+        close(fd); return -1;
+    }
+
+    char ok[256];
+    Hdr rhdr;
+    if (read_all(fd, &rhdr, sizeof(rhdr)) < 0) { close(fd); return -1; }
+    if (rhdr.l && read_all(fd, ok, rhdr.l) < 0) { close(fd); return -1; }
+    return fd;
 }

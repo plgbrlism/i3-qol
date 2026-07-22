@@ -1,271 +1,186 @@
 #include "i3-tree.h"
-#include "i3-json.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 
-typedef struct {
-    const char *focused;
-    const char *parent;
-    char        ws_num[16];
-    int         depth;
-    int         found;
-} Walk;
-
-static void walk_node(const char *node, const char *parent_node,
-                      int depth, const char *ws_num, Walk *w)
+static char *jq_eval(const char *json, const char *filter)
 {
-    if (w->found || !node || *node!='{') return;
+    char tmpl[] = "/tmp/i3q.XXXXXX";
+    int fd = mkstemp(tmpl);
+    if (fd < 0) return NULL;
+    write(fd, json, strlen(json));
+    close(fd);
 
-    const char *end = obj_end(node);
+    char cmd[2048];
+    snprintf(cmd, sizeof(cmd), "jq -r '%s' '%s' 2>/dev/null", filter, tmpl);
+    FILE *fp = popen(cmd, "r");
+    if (!fp) { unlink(tmpl); return NULL; }
 
-    char type[32]={0};
-    jstr(node,"type",type,sizeof(type));
-
-    char new_ws[16];
-    memcpy(new_ws, ws_num, sizeof(new_ws));
-    int new_depth = depth;
-
-    if (strcmp(type,"workspace")==0) {
-        long num = jint(node,"num");
-        snprintf(new_ws,sizeof(new_ws),"%ld",num);
-        new_depth = 0;
+    size_t cap = 4096, len = 0;
+    char *buf = malloc(cap);
+    if (!buf) { pclose(fp); unlink(tmpl); return NULL; }
+    while (fgets(buf+len, (int)(cap-len), fp)) {
+        len += strlen(buf+len);
+        if (len == cap-1) { cap *= 2; buf = realloc(buf, cap); }
     }
+    pclose(fp);
+    unlink(tmpl);
+    if (!len) { free(buf); return NULL; }
+    if (buf[len-1]=='\n') buf[--len]='\0';
+    return buf;
+}
 
-    {
-        const char *p = node+1;
-        while (p < end && *p!='}') {
-            while (p<end && (*p==' '||*p=='\n'||*p=='\r'||*p=='\t'||*p==',')) p++;
-            if (*p!='"') break;
-            const char *ks=p+1; p++;
-            while (p<end && *p!='"') p++;
-            size_t klen = (size_t)(p-ks);
-            if (*p) p++;
-            while (*p==' ') p++;
-            if (*p==':') p++;
-            while (*p==' ') p++;
-            if (klen==7 && strncmp(ks,"focused",7)==0) {
-                if (strncmp(p,"true",4)==0) {
-                    w->found   = 1;
-                    w->focused = node;
-                    w->parent  = parent_node;
-                    w->depth   = new_depth;
-                    memcpy(w->ws_num,new_ws,sizeof(w->ws_num));
-                    return;
-                }
-            }
-            p = json_skip(p);
-        }
-    }
-
-    const char *arr_keys[2] = {"\"nodes\":", "\"floating_nodes\":"};
-    for (int ak=0; ak<2; ak++) {
-        const char *ap = strstr(node, arr_keys[ak]);
-        if (!ap || ap>=end) continue;
-        ap += strlen(arr_keys[ak]);
-        while (*ap==' ') ap++;
-        if (*ap!='[') continue;
-        ap++;
-
-        int nchildren=0;
-        {
-            const char *cp=ap;
-            while(*cp && *cp!=']') {
-                while(*cp==' '||*cp==','||*cp=='\n') cp++;
-                if(*cp=='{'){nchildren++; cp=obj_end(cp);}
-                else if(*cp!=']') cp++;
-            }
-        }
-
-        int child_depth = (nchildren > 1) ? new_depth+1 : new_depth;
-
-        const char *cp=ap;
-        while (*cp && *cp!=']' && !w->found) {
-            while(*cp==' '||*cp==','||*cp=='\n'||*cp=='\r'||*cp=='\t') cp++;
-            if (*cp=='{') {
-                const char *child=cp;
-                walk_node(child, node, child_depth, new_ws, w);
-                cp=obj_end(child);
-            } else if(*cp!=']') cp++;
-        }
-    }
+static long jq_long(const char *json, const char *filter)
+{
+    char *r = jq_eval(json, filter);
+    if (!r) return 0;
+    long v = strtol(r, NULL, 10);
+    free(r);
+    return v;
 }
 
 int get_focused(const char *tree, Con *c)
 {
-    memset(c,0,sizeof(*c));
-    Walk w={0};
-    walk_node(tree, tree, 0, "-1", &w);
-    if (!w.found) return 0;
+    memset(c, 0, sizeof(*c));
 
-    const char *f   = w.focused;
-    const char *par = w.parent;
+    /* focused node: id, width, height, fullscreen, floating */
+    char *f = jq_eval(tree,
+        "first(.. | objects | select(.focused==true)) | "
+        "[.id, .rect.width, .rect.height, .fullscreen_mode, "
+        "(if .type==\"floating_con\" then 1 "
+        "elif (.floating // \"\") | test(\"_on\") then 1 "
+        "else 0 end)] | @tsv");
+    if (!f) return 0;
 
-    c->id         = jint(f,"id");
-    c->fullscreen = (int)jint(f,"fullscreen_mode");
-    c->depth      = w.depth;
-    memcpy(c->ws_num, w.ws_num, sizeof(c->ws_num));
-    jstr(par,"layout",c->parent_layout,sizeof(c->parent_layout));
+    char *tab;
+    c->id = strtol(f, &tab, 10);
+    if (*tab != '\t') { free(f); return 0; }
+    c->width = strtol(tab+1, &tab, 10);
+    if (*tab != '\t') { free(f); return 0; }
+    c->height = strtol(tab+1, &tab, 10);
+    if (*tab != '\t') { free(f); return 0; }
+    c->fullscreen = (int)strtol(tab+1, &tab, 10);
+    if (*tab != '\t') { free(f); return 0; }
+    c->floating = (int)strtol(tab+1, NULL, 10);
+    free(f);
 
-    char flo[32]={0};
-    jstr(f,"floating",flo,sizeof(flo));
-    char ntype[32]={0};
-    jstr(f,"type",ntype,sizeof(ntype));
-    c->floating = (strstr(flo,"_on")!=NULL) || (strcmp(ntype,"floating_con")==0);
+    /* parent layout */
+    char jq_f[256];
+    snprintf(jq_f, sizeof(jq_f),
+        "%ld as $fid | "
+        "first(.. | objects | select(.nodes != null) | "
+        "select(.nodes | map(.id) | index($fid)) | .layout)", c->id);
+    char *lay = jq_eval(tree, jq_f);
+    if (lay) { strncpy(c->parent_layout, lay, sizeof(c->parent_layout)-1); free(lay); }
 
-    const char *fend   = obj_end(f);
-    const char *rect_p = strstr(f,"\"rect\":");
-    if (rect_p && rect_p < fend) {
-        c->width  = jint(rect_p,"width");
-        c->height = jint(rect_p,"height");
-    }
+    /* workspace */
+    char ws_f[256];
+    snprintf(ws_f, sizeof(ws_f),
+        "%ld as $fid | "
+        "first(.. | objects | select(.type==\"workspace\") | "
+        "select(.. | objects? | select(.id==$fid)) | .num | tostring)", c->id);
+    char *ws = jq_eval(tree, ws_f);
+    if (ws) { strncpy(c->ws_num, ws, sizeof(c->ws_num)-1); free(ws); }
+    else strcpy(c->ws_num, "-1");
 
-    return (c->id != 0);
+    return c->id != 0;
 }
 
 int find_focused_id(const char *tree, long *id_out)
 {
-    Walk w={0};
-    walk_node(tree, tree, 0, "-1", &w);
-    if (!w.found) return 0;
-    *id_out = jint(w.focused,"id");
-    return (*id_out != 0);
+    *id_out = jq_long(tree, "first(.. | objects | select(.focused==true) | .id)");
+    return *id_out != 0;
 }
 
-#define MAX_CHILDREN 67
+#define MAX_PATH 32
 
-static int collect_children(const char *arr, const char **nodes, long *ids, int max)
+static long find_parent(const char *tree, long child_id)
 {
-    int n = 0;
-    const char *p = arr;
-    while (*p && *p!=']' && n<max) {
-        while (*p==' '||*p==','||*p=='\n'||*p=='\r'||*p=='\t') p++;
-        if (*p=='{') {
-            nodes[n] = p;
-            ids[n]   = jint(p,"id");
-            n++;
-            p = obj_end(p);
-        } else if (*p!=']') p++;
-    }
-    return n;
+    char jq_f[256];
+    snprintf(jq_f, sizeof(jq_f),
+        "%ld as $cid | "
+        "first(.. | objects | select(.nodes != null) | "
+        "select(.nodes | map(.id) | index($cid)) | .id)", child_id);
+    return jq_long(tree, jq_f);
 }
 
-static const char *top_level_key(const char *node, const char *end, const char *key)
+static long find_child_index(const char *tree, long parent_id, long child_id)
 {
-    size_t klen = strlen(key);
-    const char *p = node+1;
-    while (p < end && *p!='}') {
-        while (p<end && (*p==' '||*p=='\n'||*p=='\r'||*p=='\t'||*p==',')) p++;
-        if (*p!='"') break;
-        const char *ks=p+1; p++;
-        while (p<end && *p!='"') p++;
-        size_t kl = (size_t)(p-ks);
-        if (*p) p++;
-        while (*p==' ') p++;
-        if (*p==':') p++;
-        while (*p==' ') p++;
-        if (kl==klen && strncmp(ks,key,klen)==0) return p;
-        p = json_skip(p);
-    }
-    return NULL;
+    char jq_f[512];
+    snprintf(jq_f, sizeof(jq_f),
+        "%ld as $pid | %ld as $cid | "
+        "first(.. | objects | select(.id == $pid) | "
+        ".nodes | to_entries[] | select(.value.id == $cid) | .key)",
+        parent_id, child_id);
+    return jq_long(tree, jq_f);
 }
 
-static int collect_path(const char *node, long focused_id,
-                        long *path, int maxdepth, int depth)
+static long find_sibling(const char *tree, long parent_id, int target_idx)
 {
-    if (!node || *node!='{') return 0;
-    const char *end = obj_end(node);
-    const char *ap = top_level_key(node, end, "nodes");
-    if (!ap) return 0;
-    while (*ap==' ') ap++;
-    if (*ap!='[') return 0;
-    ap++;
-
-    const char *cnodes[MAX_CHILDREN]; long cids[MAX_CHILDREN];
-    int n = collect_children(ap, cnodes, cids, MAX_CHILDREN);
-
-    for (int i=0;i<n;i++) {
-        if (cids[i]==focused_id) {
-            if (depth<maxdepth) path[depth]=jint(node,"id");
-            return depth+1;
-        }
-        int r = collect_path(cnodes[i], focused_id, path, maxdepth, depth+1);
-        if (r) { if (depth<maxdepth) path[depth]=jint(node,"id"); return r; }
-    }
-    return 0;
+    char jq_f[256];
+    snprintf(jq_f, sizeof(jq_f),
+        "%ld as $pid | "
+        "first(.. | objects | select(.id == $pid) | .nodes[%d].id)",
+        parent_id, target_idx);
+    return jq_long(tree, jq_f);
 }
 
-static int sibling_in_dir(const char *node, long child_id,
-                           const char *dir, long *neighbor_out)
+static int node_count(const char *tree, long parent_id)
 {
-    const char *end = obj_end(node);
-    const char *ap = top_level_key(node, end, "nodes");
-    if (!ap) return 0;
-    while (*ap==' ') ap++;
-    if (*ap!='[') return 0;
-    ap++;
-
-    const char *cnodes[MAX_CHILDREN]; long cids[MAX_CHILDREN];
-    int n = collect_children(ap, cnodes, cids, MAX_CHILDREN);
-    for (int fi=0; fi<n; fi++) {
-        if (cids[fi]!=child_id) continue;
-
-        char layout[32]={0};
-        jstr(node,"layout",layout,sizeof(layout));
-
-        int horiz = strcmp(layout,"splith")==0 || strcmp(layout,"tabbed")==0;
-        int vert  = strcmp(layout,"splitv")==0 || strcmp(layout,"stacked")==0;
-
-        int want_prev = (horiz && !strcmp(dir,"left")) || (vert && !strcmp(dir,"up"));
-        int want_next = (horiz && !strcmp(dir,"right"))|| (vert && !strcmp(dir,"down"));
-
-        if (want_prev && fi>0)   { *neighbor_out = cids[fi-1]; return 1; }
-        if (want_next && fi<n-1) { *neighbor_out = cids[fi+1]; return 1; }
-        return 0;
-    }
-    return 0;
-}
-
-static const char *find_node_by_id(const char *node, long id)
-{
-    if (!node || *node!='{') return NULL;
-    if (jint(node,"id")==id) return node;
-    const char *end = obj_end(node);
-    const char *ap = top_level_key(node, end, "nodes");
-    if (!ap) return NULL;
-    while (*ap==' ') ap++;
-    if (*ap!='[') return NULL;
-    ap++;
-    const char *cnodes[MAX_CHILDREN]; long cids[MAX_CHILDREN];
-    int n = collect_children(ap, cnodes, cids, MAX_CHILDREN);
-    for (int i=0;i<n;i++) {
-        const char *r = find_node_by_id(cnodes[i], id);
-        if (r) return r;
-    }
-    return NULL;
+    char jq_f[256];
+    snprintf(jq_f, sizeof(jq_f),
+        "%ld as $pid | "
+        "first(.. | objects | select(.id == $pid) | .nodes | length)", parent_id);
+    return (int)jq_long(tree, jq_f);
 }
 
 int find_neighbor_id(const char *tree, const char *dir, long focused_id, long *neighbor_out)
 {
     *neighbor_out = 0;
 
-#define MAX_DEPTH 32
-    long path[MAX_DEPTH]={0};
-    int depth = collect_path(tree, focused_id, path, MAX_DEPTH, 0);
-    if (!depth) return 0;
+    /* build ancestor path: focused -> parent -> grandparent -> ... -> root */
+    long path[MAX_PATH];
+    int depth = 0;
+    long cur = focused_id;
+    while (cur && depth < MAX_PATH) {
+        path[depth++] = cur;
+        long parent = find_parent(tree, cur);
+        if (!parent || parent == cur) break;
+        cur = parent;
+    }
 
-    long child_id = focused_id;
-    for (int d=depth-1; d>=0; d--) {
-        long ancestor_id = path[d];
-        const char *ancestor = find_node_by_id(tree, ancestor_id);
-        if (!ancestor) break;
-        if (sibling_in_dir(ancestor, child_id, dir, neighbor_out)) return 1;
+    /* walk from closest ancestor to root */
+    for (int i = 1; i < depth; i++) {
+        long ancestor_id = path[i];
 
-        char atype[32]={0};
-        jstr(ancestor,"type",atype,sizeof(atype));
-        if (strcmp(atype,"workspace")==0 || strcmp(atype,"output")==0) break;
+        /* get ancestor layout */
+        char ljq[256];
+        snprintf(ljq, sizeof(ljq),
+            "%ld as $aid | first(.. | objects | select(.id == $aid) | .layout)",
+            ancestor_id);
+        char *layout = jq_eval(tree, ljq);
+        if (!layout) continue;
 
-        child_id = ancestor_id;
+        int horiz = strcmp(layout,"splith")==0 || strcmp(layout,"tabbed")==0;
+        int vert  = strcmp(layout,"splitv")==0 || strcmp(layout,"stacked")==0;
+        free(layout);
+
+        int want_prev = (horiz && !strcmp(dir,"left")) || (vert && !strcmp(dir,"up"));
+        int want_next = (horiz && !strcmp(dir,"right"))|| (vert && !strcmp(dir,"down"));
+        if (!want_prev && !want_next) continue;
+
+        long child_id = path[i-1];
+        int idx = (int)find_child_index(tree, ancestor_id, child_id);
+        int n = node_count(tree, ancestor_id);
+
+        int target = -1;
+        if (want_prev && idx > 0) target = idx - 1;
+        if (want_next && idx < n - 1) target = idx + 1;
+        if (target < 0) continue;
+
+        long neighbor = find_sibling(tree, ancestor_id, target);
+        if (neighbor) { *neighbor_out = neighbor; return 1; }
     }
     return 0;
 }

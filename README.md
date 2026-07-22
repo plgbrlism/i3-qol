@@ -59,18 +59,6 @@ i3-qol autotiling -m <mode>
 i3-qol autotiling -w 1 2 3  # apply only to workspaces 1, 2, 3
 ```
 
-## What's inside
-
-```
-main.c      picks which feature to run
-i3-ipc.c      talks to i3/sway over its socket (no i3-msg needed)
-i3-json.c     reads i3's JSON output
-i3-tree.c     walks the window tree to find the focused window
-autotiling.c  the auto-split logic
-swap.c        the window swap logic
-Makefile      build + feature flags
-```
-
 Adding a new feature: write a `run_yourfeature(int argc, char **argv)` function, add a `FEATURE_YOURFEATURE` guard in `i3eqol.c` and `Makefile`, wire up the shared IPC/JSON/tree helpers.
 
 ## License

@@ -2,6 +2,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
+#include <stdint.h>
 
 #include "../i3-ipc.h"
 #include "../i3-tree.h"
@@ -11,16 +12,31 @@
 static int    g_debug = 0;
 static int    g_workspaces[MAX_WORKSPACES];
 static int    g_nworkspaces = 0;
-static char   g_socket_path[256] = {0};
 static char   g_layout[32] = "fibonacci";
 
-static void do_autotile(int cmd_fd)
+static int read_all(int fd, void *buf, size_t n)
 {
-    int tfd = connect_i3(g_socket_path);
-    if (tfd<0) return;
-    i3_send(tfd, I3_MSG_GET_TREE, NULL);
-    char *tree = i3_recv(tfd, NULL);
-    close(tfd);
+    char *p = buf;
+    while (n) { ssize_t r = read(fd,p,n); if(r<=0) return -1; p+=r; n-=(size_t)r; }
+    return 0;
+}
+
+static char *evt_recv(int fd, uint32_t *type_out)
+{
+    typedef struct __attribute__((packed)) { char m[6]; uint32_t l; uint32_t t; } Hdr;
+    Hdr hdr;
+    if (read_all(fd, &hdr, sizeof(hdr)) < 0) return NULL;
+    if (type_out) *type_out = hdr.t;
+    char *buf = malloc(hdr.l + 1);
+    if (!buf) return NULL;
+    if (hdr.l && read_all(fd, buf, hdr.l) < 0) { free(buf); return NULL; }
+    buf[hdr.l] = '\0';
+    return buf;
+}
+
+static void do_autotile(void)
+{
+    char *tree = i3_msg_tree();
     if (!tree) return;
 
     Con con;
@@ -43,7 +59,6 @@ static void do_autotile(int cmd_fd)
         }
     }
 
-    /* Skip floating / stacked / tabbed / fullscreen */
     if (con.floating || con.fullscreen == 1 ||
         strcmp(con.parent_layout, "stacked") == 0 ||
         strcmp(con.parent_layout, "tabbed") == 0) {
@@ -78,9 +93,8 @@ static void do_autotile(int cmd_fd)
                     con.parent_layout, want,
                     con.width, con.height);
         }
-        i3_send(cmd_fd, I3_MSG_COMMAND, want);
-        char *reply = i3_recv(cmd_fd, NULL);
-        free(reply);
+        char *r = i3_msg_cmd(want);
+        free(r);
     }
 }
 
@@ -141,47 +155,28 @@ int run_autotiling(int argc, char *argv[])
         }
     }
 
-    if (resolve_socket_path(g_socket_path, sizeof(g_socket_path)) < 0) {
-        fprintf(stderr, "Cannot find i3 socket (is i3 running?)\n");
-        return 1;
-    }
-    if (g_debug) fprintf(stderr, "Debug: socket=%s\n", g_socket_path);
-
-    int cmd_fd = connect_i3(g_socket_path);
-    if (cmd_fd < 0) {
-        fprintf(stderr, "Cannot connect to i3 socket\n");
-        return 1;
-    }
-
-    int evt_fd = connect_i3(g_socket_path);
+    int evt_fd = i3_subscribe("[\"window\",\"mode\"]");
     if (evt_fd < 0) {
-        fprintf(stderr, "Cannot open event connection\n");
-        close(cmd_fd);
+        fprintf(stderr, "Cannot subscribe to i3 events (is i3 running?)\n");
         return 1;
     }
-
-    i3_send(evt_fd, I3_MSG_SUBSCRIBE, "[\"window\",\"mode\"]");
-    char *sub = i3_recv(evt_fd, NULL);
-    if (g_debug) fprintf(stderr, "Subscribe: %s\n", sub ? sub : "(null)");
-    free(sub);
 
     fprintf(stderr, "autotiling started  mode=%s  workspaces=%s\n",
             g_layout, g_nworkspaces ? "filtered" : "all");
 
     for (;;) {
         uint32_t etype;
-        char *ev = i3_recv(evt_fd, &etype);
+        char *ev = evt_recv(evt_fd, &etype);
         if (!ev) {
             fprintf(stderr, "Lost i3 connection.\n");
             break;
         }
         if (etype == I3_EVENT_WINDOW || etype == I3_EVENT_MODE) {
-            do_autotile(cmd_fd);
+            do_autotile();
         }
         free(ev);
     }
 
-    close(cmd_fd);
     close(evt_fd);
     return 0;
 }

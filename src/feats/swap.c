@@ -1,7 +1,6 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <unistd.h>
 
 #include "../i3-ipc.h"
 #include "../i3-tree.h"
@@ -24,28 +23,18 @@ int run_swap(int argc, char *argv[])
         return 1;
     }
 
-    char sock[256]={0};
-    if (resolve_socket_path(sock,sizeof(sock))<0) {
-        fprintf(stderr,"Cannot find i3 socket (is i3 running?)\n");
-        return 1;
-    }
-
-    int fd = connect_i3(sock);
-    if (fd<0) { fprintf(stderr,"Cannot connect to i3 socket\n"); return 1; }
-
-    i3_send(fd, I3_MSG_GET_TREE, NULL);
-    char *tree = i3_recv(fd, NULL);
-    if (!tree) { fprintf(stderr,"Failed to get tree\n"); close(fd); return 1; }
+    char *tree = i3_msg_tree();
+    if (!tree) { fprintf(stderr,"Cannot get i3 tree (is i3 running?)\n"); return 1; }
 
     long focused_id=0, neighbor_id=0;
     if (!find_focused_id(tree, &focused_id)) {
-        free(tree); close(fd);
+        free(tree);
         fprintf(stderr,"No focused window\n");
         return 1;
     }
 
     if (!find_neighbor_id(tree, dir, focused_id, &neighbor_id)) {
-        free(tree); close(fd);
+        free(tree);
         return 0;
     }
     free(tree);
@@ -54,10 +43,7 @@ int run_swap(int argc, char *argv[])
     snprintf(cmd,sizeof(cmd),
              "[con_id=%ld] swap container with con_id %ld",
              focused_id, neighbor_id);
-    i3_send(fd, I3_MSG_COMMAND, cmd);
-    char *r = i3_recv(fd, NULL);
+    char *r = i3_msg_cmd(cmd);
     free(r);
-
-    close(fd);
     return 0;
 }
