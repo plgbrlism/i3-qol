@@ -72,7 +72,3 @@ Makefile      build + feature flags
 ```
 
 Adding a new feature: write a `run_yourfeature(int argc, char **argv)` function, add a `FEATURE_YOURFEATURE` guard in `i3eqol.c` and `Makefile`, wire up the shared IPC/JSON/tree helpers.
-
-## License
-
-GPL3
