@@ -6,24 +6,29 @@ feats:
 - **autotiling** — dynamic window management with diff layouts
 - **swap** — swap places within the nearest window
 
-## Compile & Build
+## Compile & Install
 
 You need `gcc` or `clang` and `make`. Nothing else.
 
 ```sh
-# compile everything
+# compile
 make
 
-# clang gives slightly smaller, faster output
-CC=clang make
+# install to /usr/bin/ (default)
+make install
+
+# install system-wide
+sudo make install PREFIX=/usr
 
 # only want specific features?
 make FEATURE_SWAP=0           # autotiling only
 make FEATURE_AUTOTILING=0     # swap only
+
+# uninstall
+make uninstall
 ```
 
-The binary ends up at project directory `./i3-qol`
-but you might as well put it on `~/.local/bin` or `/usr/sbin/`
+Build output stays at `target/i3-qol`. Install copies it to `$(PREFIX)/bin/`.
 
 ## Usage
 
